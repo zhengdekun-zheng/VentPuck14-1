@@ -171,15 +171,7 @@ static bool advertisesSerial(const NimBLEAdvertisedDevice* d) {
 }
 
 static bool nameLooksLikeObd(const String& lowerName) {
-  return lowerName.indexOf("obd") >= 0 || lowerName.indexOf("elm") >= 0 ||
-         lowerName.indexOf("vlink") >= 0 || lowerName.indexOf("ios-vlink") >= 0 ||
-         lowerName.indexOf("vgate") >= 0 || lowerName.indexOf("obdlink") >= 0;
-}
-
-static bool advertisesIosVlink(const NimBLEAdvertisedDevice* d) {
-  String name = d->getName().c_str();
-  name.toLowerCase();
-  return name.indexOf("ios-vlink") >= 0 || name.indexOf("vlink") >= 0;
+  return lowerName.indexOf("ios-vlink") >= 0 || lowerName.indexOf("vlink") >= 0;
 }
 
 static const char* DEFAULT_ADAPTER = "ios-vlink";
@@ -209,20 +201,10 @@ static void rejectAdapter(const String& addr) {
 static AdapterRank adapterRank(const NimBLEAdvertisedDevice* d) {
   String name = d->getName().c_str();
   name.toLowerCase();
-  const String addr = d->getAddress().toString().c_str();
 
-  // 用户指定了设备名时，只连接名称匹配的适配器；避免误连其他蓝牙串口。
-  if (want.length()) {
-    if (name.indexOf(want) >= 0) return RANK_WANTED;
-    return RANK_NONE;
-  }
-
-  if (isRejected(addr)) return RANK_NONE;
-
-  // IOS-Vlink / Vlink 是本机优先设备，高于普通广播串口。
-  if (advertisesIosVlink(d)) return RANK_WANTED;
-  if (nameLooksLikeObd(name)) return RANK_OBD_NAME;
-  return advertisesSerial(d) ? RANK_SERIAL : RANK_NONE;
+  // 只接受 IOS-Vlink / Vlink，不连接其他 OBD 蓝牙设备。
+  if (name.indexOf(want) >= 0 || name.indexOf("vlink") >= 0) return RANK_WANTED;
+  return RANK_NONE;
 }
 
 static void noteAdapter(const NimBLEAdvertisedDevice* d) {
@@ -274,12 +256,12 @@ static bool connectAdapter() {
   NimBLEScan* scan = NimBLEDevice::getScan();
   scan->setActiveScan(true);
   scan->setScanCallbacks(&scanWatcher);
-  want = g_settings.adapterName;
+  // 只扫描 IOS-Vlink，忽略设置里残留的 OBDLink/其他名称。
+  want = DEFAULT_ADAPTER;
   want.trim();
   want.toLowerCase();
-  anyAdapter = !want.length() || want == DEFAULT_ADAPTER;
-  if (want.length()) Log.printf("Scanning for an adapter named '%s'%s (up to 8 s)...\n", g_settings.adapterName.c_str(), anyAdapter ? ", or any other BLE OBD adapter" : "");
-  else Log.println("Scanning for any BLE OBD adapter (up to 8 s)...");
+  anyAdapter = false;
+  Log.printf("Scanning only for '%s' (up to 8 s)...\n", want.c_str());
   scanFound = false;
   scanFoundOther = false;
   uint32_t otherAt = 0;
@@ -371,11 +353,8 @@ static bool connectAdapter() {
       chrUuid.toLowerCase();
 
       if (uuidHas(svc->getUUID(), "fff0") || uuidHas(svc->getUUID(), "18f0")) {
-        // 常见 Vlink/ELM327 BLE 透传：FFF1 通知，FFF2 写入。
         if (uuidHas(chr->getUUID(), "fff1") && chr->canNotify()) rxChar = chr;
         if (uuidHas(chr->getUUID(), "fff2") && (chr->canWrite() || chr->canWriteNoResponse())) txChar = chr;
-
-        // 某些固件把收发特征做成同一个 UUID，或只暴露一个可通知/可写特征。
         if (!rxChar && chr->canNotify()) rxChar = chr;
         if (!txChar && (chr->canWrite() || chr->canWriteNoResponse())) txChar = chr;
       } else if (uuidHas(svc->getUUID(), "ffe0") && uuidHas(chr->getUUID(), "ffe1") && !rxChar && !txChar) {
@@ -558,8 +537,6 @@ static bool readDidValue(uint16_t did, float& v) {
 
 static void initAdapter() {
   Log.println("--- Initialising adapter ---");
-  // IOS-Vlink 多数仍按 ELM327 指令兼容。ATSP0 自动选择协议；
-  // 若设备只支持固定协议，可在串口监视器手动发送 ATSH7E0 / ATSP6 等测试。
   const char* init[] = {"ATZ", "ATE0", "ATL0", "ATS0", "ATH0", "ATSP0", "ATCWCONN"};
   for (const char* c : init) {
     String r = cmd(c, c == init[0] ? 6000 : 3000);
