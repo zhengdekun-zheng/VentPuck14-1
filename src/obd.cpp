@@ -165,15 +165,24 @@ static bool uuidHas(const NimBLEUUID& u, const char* fragment) {
 }
 
 static bool advertisesSerial(const NimBLEAdvertisedDevice* d) {
-  return d->isAdvertisingService(NimBLEUUID((uint16_t)0xFFF0)) || d->isAdvertisingService(NimBLEUUID((uint16_t)0xFFE0));
+  return d->isAdvertisingService(NimBLEUUID((uint16_t)0xFFF0)) ||
+         d->isAdvertisingService(NimBLEUUID((uint16_t)0xFFE0)) ||
+         d->isAdvertisingService(NimBLEUUID((uint16_t)0x18F0));
 }
 
 static bool nameLooksLikeObd(const String& lowerName) {
-  return lowerName.indexOf("obd") >= 0 || lowerName.indexOf("elm") >= 0 || lowerName.indexOf("vlink") >= 0 ||
-         lowerName.indexOf("vgate") >= 0;
+  return lowerName.indexOf("obd") >= 0 || lowerName.indexOf("elm") >= 0 ||
+         lowerName.indexOf("vlink") >= 0 || lowerName.indexOf("ios-vlink") >= 0 ||
+         lowerName.indexOf("vgate") >= 0 || lowerName.indexOf("obdlink") >= 0;
 }
 
-static const char* DEFAULT_ADAPTER = "obdlink";
+static bool advertisesIosVlink(const NimBLEAdvertisedDevice* d) {
+  String name = d->getName().c_str();
+  name.toLowerCase();
+  return name.indexOf("ios-vlink") >= 0 || name.indexOf("vlink") >= 0;
+}
+
+static const char* DEFAULT_ADAPTER = "ios-vlink";
 static const uint32_t OTHER_ADAPTER_MS = 2000;
 
 enum AdapterRank : uint8_t { RANK_NONE, RANK_SERIAL, RANK_OBD_NAME, RANK_WANTED };
@@ -200,8 +209,18 @@ static void rejectAdapter(const String& addr) {
 static AdapterRank adapterRank(const NimBLEAdvertisedDevice* d) {
   String name = d->getName().c_str();
   name.toLowerCase();
-  if (want.length() && name.indexOf(want) >= 0) return RANK_WANTED;
-  if (!anyAdapter || isRejected(d->getAddress().toString().c_str())) return RANK_NONE;
+  const String addr = d->getAddress().toString().c_str();
+
+  // 用户指定了设备名时，只连接名称匹配的适配器；避免误连其他蓝牙串口。
+  if (want.length()) {
+    if (name.indexOf(want) >= 0) return RANK_WANTED;
+    return RANK_NONE;
+  }
+
+  if (isRejected(addr)) return RANK_NONE;
+
+  // IOS-Vlink / Vlink 是本机优先设备，高于普通广播串口。
+  if (advertisesIosVlink(d)) return RANK_WANTED;
   if (nameLooksLikeObd(name)) return RANK_OBD_NAME;
   return advertisesSerial(d) ? RANK_SERIAL : RANK_NONE;
 }
@@ -346,9 +365,19 @@ static bool connectAdapter() {
       Log.printf("    char %s%s%s%s\n", chr->getUUID().toString().c_str(),
                     chr->canNotify() ? " notify" : "", chr->canWrite() ? " write" : "",
                     chr->canWriteNoResponse() ? " writeNR" : "");
-      if (uuidHas(svc->getUUID(), "fff0")) {
-        if (uuidHas(chr->getUUID(), "fff1")) rxChar = chr;
-        if (uuidHas(chr->getUUID(), "fff2")) txChar = chr;
+      String svcUuid = svc->getUUID().toString().c_str();
+      String chrUuid = chr->getUUID().toString().c_str();
+      svcUuid.toLowerCase();
+      chrUuid.toLowerCase();
+
+      if (uuidHas(svc->getUUID(), "fff0") || uuidHas(svc->getUUID(), "18f0")) {
+        // 常见 Vlink/ELM327 BLE 透传：FFF1 通知，FFF2 写入。
+        if (uuidHas(chr->getUUID(), "fff1") && chr->canNotify()) rxChar = chr;
+        if (uuidHas(chr->getUUID(), "fff2") && (chr->canWrite() || chr->canWriteNoResponse())) txChar = chr;
+
+        // 某些固件把收发特征做成同一个 UUID，或只暴露一个可通知/可写特征。
+        if (!rxChar && chr->canNotify()) rxChar = chr;
+        if (!txChar && (chr->canWrite() || chr->canWriteNoResponse())) txChar = chr;
       } else if (uuidHas(svc->getUUID(), "ffe0") && uuidHas(chr->getUUID(), "ffe1") && !rxChar && !txChar) {
         rxChar = chr;
         txChar = chr;
@@ -529,7 +558,9 @@ static bool readDidValue(uint16_t did, float& v) {
 
 static void initAdapter() {
   Log.println("--- Initialising adapter ---");
-  const char* init[] = {"ATZ", "ATE0", "ATL0", "ATS0", "ATH0", "ATSP0"};
+  // IOS-Vlink 多数仍按 ELM327 指令兼容。ATSP0 自动选择协议；
+  // 若设备只支持固定协议，可在串口监视器手动发送 ATSH7E0 / ATSP6 等测试。
+  const char* init[] = {"ATZ", "ATE0", "ATL0", "ATS0", "ATH0", "ATSP0", "ATCWCONN"};
   for (const char* c : init) {
     String r = cmd(c, c == init[0] ? 6000 : 3000);
     Log.printf("%s -> %s\n", c, r.c_str());
