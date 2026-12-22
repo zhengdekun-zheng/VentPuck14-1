@@ -1,0 +1,33 @@
+name: Notify Website of README Change
+
+# Tells professorshroom.com to re-sync this README and changelog, and redeploy.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "README.md"
+      - "CHANGELOG.md"
+      - "images/**"
+  workflow_dispatch:
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create website token
+        id: websiteToken
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ProfessorShroom
+          repositories: professorshroom.com
+
+      - name: Send repository_dispatch to website
+        env:
+          GH_TOKEN: ${{ steps.websiteToken.outputs.token }}
+        run: |
+          gh api repos/ProfessorShroom/professorshroom.com/dispatches \
+            -f event_type=readme-updated \
+            -f "client_payload[repo]=${{ github.repository }}"

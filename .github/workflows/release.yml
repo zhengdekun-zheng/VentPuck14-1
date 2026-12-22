@@ -1,0 +1,94 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+      - "[0-9]*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to build, for example v1.0.0.0b1
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    env:
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Work out the version from the tag
+        id: ver
+        env:
+          TAG_INPUT: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          TAG="${TAG_INPUT:-$REF_NAME}"
+          VER="${TAG#v}"
+          if ! echo "$VER" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(b[0-9]+)?$'; then
+            echo "Tag '$TAG' must look like 1.0.0.0 or 1.0.0.0b1"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.ver.outputs.tag }}
+
+      - name: Stamp the version into the firmware
+        run: sed -i "s/#define FW_VERSION \".*\"/#define FW_VERSION \"${{ steps.ver.outputs.version }}\"/" src/version.h
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - uses: actions/cache@v5
+        with:
+          path: ~/.platformio
+          key: pio-${{ hashFiles('platformio.ini') }}
+
+      - name: Version tests
+        run: make -C tools/tests test
+
+      - name: Install PlatformIO
+        run: pip install platformio
+
+      - name: Pin PlatformIO in the pioarduino environment
+        run: |
+          pio pkg install -e ventpuck
+          ~/.platformio/penv/bin/python -m pip install --quiet --force-reinstall --no-deps "pioarduino==6.2.0"
+          ~/.platformio/penv/bin/pio --version
+
+      - name: Build
+        run: pio run -e ventpuck
+
+      - name: Create app token
+        id: appToken
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+
+      - name: Create the release if needed and attach firmware.bin
+        env:
+          GH_TOKEN: ${{ steps.appToken.outputs.token }}
+        run: |
+          TAG="${{ steps.ver.outputs.tag }}"
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            FLAG=""
+            TITLE="VentPuck $TAG"
+            case "${{ steps.ver.outputs.version }}" in *b*) FLAG="--prerelease"; TITLE="$TITLE Beta" ;; esac
+            # Use this version's section of CHANGELOG.md (or CHANGELOG-BETA.md) as the notes, or GitHub's generated notes if there isn't one
+            VER="${{ steps.ver.outputs.version }}"
+            awk -v v="$VER" '$0 == "## " v {on=1; next} /^## / {on=0} on' CHANGELOG.md CHANGELOG-BETA.md > notes.md 2>/dev/null || true
+            if [ -s notes.md ]; then
+              gh release create "$TAG" --title "$TITLE" --notes-file notes.md $FLAG
+            else
+              gh release create "$TAG" --title "$TITLE" --generate-notes $FLAG
+            fi
+          fi
+          gh release upload "$TAG" .pio/build/ventpuck/firmware.bin --clobber

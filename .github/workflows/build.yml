@@ -1,0 +1,46 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Version tests
+        run: make -C tools/tests test
+
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - uses: actions/cache@v5
+        with:
+          path: ~/.platformio
+          key: pio-${{ hashFiles('platformio.ini') }}
+
+      - name: Install PlatformIO
+        run: pip install platformio
+
+      - name: Pin PlatformIO in the pioarduino environment
+        run: |
+          pio pkg install -e ventpuck
+          ~/.platformio/penv/bin/python -m pip install --quiet --force-reinstall --no-deps "pioarduino==6.2.0"
+          ~/.platformio/penv/bin/pio --version
+
+      - name: Build
+        run: pio run -e ventpuck

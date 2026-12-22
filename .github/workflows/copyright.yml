@@ -1,0 +1,60 @@
+name: Update Copyright Year
+
+on:
+  schedule:
+    - cron: '0 2 1 1 *'
+  workflow_dispatch:
+
+jobs:
+  update-copyright:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Create app token
+        id: appToken
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          token: ${{ steps.appToken.outputs.token }}
+
+      - name: Update copyright year in README.md, LICENSE.md, and C/C++ files
+        run: |
+          START_YEAR=2026
+          CURRENT_YEAR=$(date +%Y)
+
+          if [ "$CURRENT_YEAR" = "$START_YEAR" ]; then
+            RANGE="$START_YEAR"
+          else
+            RANGE="$START_YEAR-$CURRENT_YEAR"
+          fi
+
+          # README
+          sed -i -E "s/Copyright © Charlie Howard 2026(-[0-9]{4})?\.?/Copyright © Charlie Howard $RANGE/g" README.md
+
+          # LICENSE
+          if [ -f "LICENSE.md" ]; then
+            sed -i -E "s/Copyright © Charlie Howard 2026(-[0-9]{4})?\.?/Copyright © Charlie Howard $RANGE/g" LICENSE.md
+          fi
+
+          # source files
+          find . -type f \( -name "*.cpp" -o -name "*.h" -o -name "*.hpp" -o -name "*.c" -o -name "*.ino" -o -name "*.py" -o -name "*.sh" \) \
+            -not -path "./.git/*" -not -path "./.pio/*" -not -path "./lib/*" \
+            -exec sed -i -E "s#Copyright © Charlie Howard 2026(-[0-9]{4})? All rights reserved\.?#Copyright © Charlie Howard $RANGE All rights reserved#g" {} +
+
+      - name: Commit and push changes
+        env:
+          GH_TOKEN: ${{ steps.appToken.outputs.token }}
+        run: |
+          slug="${{ steps.appToken.outputs.app-slug }}"
+          botId="$(gh api "/users/${slug}[bot]" --jq .id)"
+          git config user.name "${slug}[bot]"
+          git config user.email "${botId}+${slug}[bot]@users.noreply.github.com"
+          git add -u
+          git diff --staged --quiet || (git commit -m "Update copyright year range to $(date +%Y)" && git push)
