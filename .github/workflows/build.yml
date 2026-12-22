@@ -44,3 +44,13 @@ jobs:
 
       - name: Build
         run: pio run -e ventpuck
+
+      - name: Upload firmware artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ventpuck-firmware
+          if-no-files-found: error
+          path: |
+            .pio/build/ventpuck/firmware.bin
+            .pio/build/ventpuck/bootloader.bin
+            .pio/build/ventpuck/partitions.bin
